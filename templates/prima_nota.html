@@ -694,23 +694,33 @@ function salvaSuServer() {
 // Alla chiusura (o quando la scheda viene nascosta): solo le voci cambiate dall'ultimo
 // salvataggio riuscito, piccole abbastanza da passare sempre. Idempotente: se la pagina resta
 // viva, il prossimo salvataggio completo rimanda comunque tutto.
+// Dal 12/10/2026 il parziale parte SEMPRE, anche senza voci cambiate, con `chiusura: true`:
+// il server fa la copia di sicurezza in backups/ (solo se i dati sono cambiati dall'ultima copia).
 let _ultimoParziale = { payload: null, quando: 0 };
 function salvaAllaChiusura() {
   if (window.location.protocol === 'file:') return;
   if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
+  // La casella in cui si sta ancora scrivendo aggiorna i dati solo con `change` (all'uscita dalla
+  // casella): chiudendo la finestra quell'evento può non arrivare. Lo si forza qui, prima di contare.
+  try {
+    const a = document.activeElement;
+    if (a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) a.dispatchEvent(new Event('change', { bubbles: true }));
+  } catch(e) {}
+  if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
   try { localStorage.setItem('pnc2026', JSON.stringify(D)); } catch(e) {}
-  if (!_ultimoSalvato) { salvaSuServer(); return; }   // mai salvato in questa sessione: tenta il completo
   const cambiati = {}, elimina = [];
-  let n = 0;
-  for (const k of Object.keys(D)) {
-    const j = JSON.stringify(D[k]);
-    if (_ultimoSalvato[k] !== j) { cambiati[k] = D[k]; n++; }
+  if (!_ultimoSalvato) {
+    salvaSuServer();   // mai salvato in questa sessione: tenta il completo, e chiede comunque la copia
+  } else {
+    for (const k of Object.keys(D)) {
+      const j = JSON.stringify(D[k]);
+      if (_ultimoSalvato[k] !== j) cambiati[k] = D[k];
+    }
+    for (const k of Object.keys(_ultimoSalvato)) {
+      if (!(k in D) && !k.startsWith('__')) elimina.push(k);
+    }
   }
-  for (const k of Object.keys(_ultimoSalvato)) {
-    if (!(k in D) && !k.startsWith('__')) { elimina.push(k); n++; }
-  }
-  if (n === 0) return;
-  const payload = JSON.stringify({ dati: cambiati, elimina });
+  const payload = JSON.stringify({ dati: cambiati, elimina, chiusura: true });
   // scheda nascosta e poi chiusa: due eventi di fila con lo stesso contenuto, basta un invio
   if (payload === _ultimoParziale.payload && Date.now() - _ultimoParziale.quando < 3000) return;
   _ultimoParziale = { payload, quando: Date.now() };

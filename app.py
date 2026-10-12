@@ -68,17 +68,68 @@ def _migra_dati_legacy():
             shutil.copy2(vecchio_bak, BACKUP_FILE)
         print(f'  Dati migrati: {vecchio.name} -> {DATA_FILE}')
 
+def _impronta(path):
+    """Impronta (sha256) del contenuto di un file; None se non si legge."""
+    import hashlib
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    except Exception:
+        return None
+
+# Impronta dell'ultima copia fatta in backups/: la copia alla chiusura si fa solo se i dati
+# sono cambiati da allora. All'avvio si legge dall'ultimo file presente nella cartella.
+_impronta_ultima_copia = None
+
+def _impronta_ultimo_backup():
+    try:
+        files = sorted(BACKUP_DIR.glob('prima_nota_*.json'), key=lambda f: f.stat().st_mtime)
+        return _impronta(files[-1]) if files else None
+    except Exception:
+        return None
+
 def _backup_giornaliero():
-    """Copia di sicurezza giornaliera dei dati (una al giorno, mai cancellate)."""
+    """Copia di sicurezza giornaliera dei dati (una al giorno, mai cancellate).
+    Dal 12/10/2026 è chiamata a ogni scrittura su disco, non solo all'avvio del server:
+    prima, su un Mac sempre acceso, i giorni senza riavvio restavano senza copia."""
     import shutil
+    global _impronta_ultima_copia
     if not DATA_FILE.exists():
         return
     dest = BACKUP_DIR / f'prima_nota_{datetime.date.today().isoformat()}.json'
     try:
         if not dest.exists():
+            BACKUP_DIR.mkdir(parents=True, exist_ok=True)
             shutil.copy2(DATA_FILE, dest)
+            _impronta_ultima_copia = _impronta(dest)
+            print(f'  Backup giornaliero: {dest.name}')
     except Exception as e:
         print(f'  Backup giornaliero non riuscito: {e}')
+
+def _backup_chiusura():
+    """Copia alla chiusura della pagina (Marco, 12/10/2026: «il backup dei dati ogni volta che si
+    chiude», su madre e figlie). Copia solo se i dati sono cambiati dall'ultima copia in backups/,
+    così chiudere e riaprire dieci volte non riempie la cartella di doppioni. Mai cancellata.
+    Restituisce il nome del file creato, oppure None se non serviva."""
+    import shutil
+    global _impronta_ultima_copia
+    with _lock:
+        if not DATA_FILE.exists():
+            return None
+        _backup_giornaliero()
+        attuale = _impronta(DATA_FILE)
+        if attuale is None or attuale == _impronta_ultima_copia:
+            return None
+        ts = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+        dest = BACKUP_DIR / f'prima_nota_chiusura_{ts}.json'
+        try:
+            BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(DATA_FILE, dest)
+            _impronta_ultima_copia = attuale
+            print(f'  Backup alla chiusura: {dest.name}')
+            return dest.name
+        except Exception as e:
+            print(f'  Backup alla chiusura non riuscito: {e}')
+            return None
 
 _migra_dati_legacy()
 
@@ -119,6 +170,7 @@ def _salva_su_disco():
             tmp.replace(DATA_FILE)
             giorni = sum(1 for k in _dati_in_memoria if not k.startswith('__'))
             print(f'  Salvato: {giorni} giorni → {DATA_FILE.name}')
+            _backup_giornaliero()   # la copia del giorno, se oggi manca ancora
         except Exception as e:
             print(f'  ERRORE salvataggio: {e}')
             try: tmp.unlink()
@@ -147,6 +199,7 @@ atexit.register(_salva_su_disco)   # safety net se il processo termina in altro 
 
 # ─── Avvio ────────────────────────────────────────
 _carica_da_disco()
+_impronta_ultima_copia = _impronta_ultimo_backup()
 _backup_giornaliero()
 _avvia_salvataggio_periodico()
 
@@ -247,8 +300,10 @@ def prima_nota_salva_parziale():
     if not isinstance(dati, dict) or not isinstance(elimina, list):
         return jsonify({'ok': False, 'errore': 'Payload non valido'}), 400
     elimina = [k for k in elimina if isinstance(k, str) and not k.startswith('__')]   # le chiavi speciali non si tolgono mai così
+    chiusura = bool(payload.get('chiusura'))
     if not dati and not elimina:
-        return jsonify({'ok': True, 'giorni': _conta_giorni(_dati_in_memoria), 'invariato': True})
+        backup = _backup_chiusura() if chiusura else None
+        return jsonify({'ok': True, 'giorni': _conta_giorni(_dati_in_memoria), 'invariato': True, 'backup': backup})
     with _lock:
         nuovo = dict(_dati_in_memoria)
         for k in elimina:
@@ -265,7 +320,8 @@ def prima_nota_salva_parziale():
         _dati_in_memoria = nuovo
         _salva_su_disco()
         giorni = _conta_giorni(_dati_in_memoria)
-    return jsonify({'ok': True, 'giorni': giorni, 'voci': len(dati), 'eliminate': len(elimina)})
+        backup = _backup_chiusura() if chiusura else None
+    return jsonify({'ok': True, 'giorni': giorni, 'voci': len(dati), 'eliminate': len(elimina), 'backup': backup})
 
 
 @app.route('/api/prima-nota/backup', methods=['POST'])
@@ -277,8 +333,10 @@ def prima_nota_backup():
         return jsonify({'ok': False, 'errore': 'Nessun file dati da salvare'}), 404
     ts = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
     dest = BACKUP_DIR / f'prima_nota_{ts}.json'
+    global _impronta_ultima_copia
     try:
         shutil.copy2(DATA_FILE, dest)
+        _impronta_ultima_copia = _impronta(dest)
     except Exception as e:
         return jsonify({'ok': False, 'errore': str(e)}), 500
     return jsonify({'ok': True, 'file': dest.name, 'percorso': str(dest)})
