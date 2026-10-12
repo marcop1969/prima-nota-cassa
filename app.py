@@ -84,7 +84,7 @@ _migra_dati_legacy()
 
 # ─── Dati in memoria ──────────────────────────────
 _dati_in_memoria: dict = {}
-_lock = threading.Lock()
+_lock = threading.RLock()   # rientrante: chi salva prende il lock e poi chiama _salva_su_disco, che lo riprende
 
 def _carica_da_disco():
     """Carica sempre fresco dal JSON — nessuna cache."""
@@ -165,6 +165,46 @@ def prima_nota_carica():
     return jsonify({'ok': True, 'dati': _dati_in_memoria, 'giorni': len(_dati_in_memoria)})
 
 
+def _conta_giorni(d):
+    return sum(1 for k in d if not k.startswith('__'))
+
+def _copia_prima_di_ridurre(chi):
+    """Se i giorni diminuiscono (cancellazione, anche voluta) prima una copia con data e ora, mai cancellata."""
+    if not DATA_FILE.exists():
+        return
+    import shutil
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    ts = datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+    try:
+        shutil.copy2(DATA_FILE, BACKUP_DIR / f'prima_nota_prima-di-ridurre_{ts}.json')
+    except Exception as e:
+        print(f'  [{chi}] copia prima di ridurre non riuscita: {e}')
+
+def _unisci_sospesi(dati):
+    """Merge __sospesi__ con tombstone (modifica `dati` sul posto):
+    - il server è autorità su quali ID esistono
+    - il browser può aggiornare lo stato (rientro) di ID già noti al server
+    - il browser può aggiungere ID nuovi (non ancora nel server e non eliminati)
+    - ID in __sospesi_eliminati__ non vengono mai ripristinati (neanche da tab vecchi)"""
+    if '__sospesi__' not in _dati_in_memoria:
+        return
+    # Tombstone: unisci quelle già note al server E quelle appena arrivate dal
+    # browser, così una cancellazione viene rispettata subito (prima si leggevano
+    # solo quelle del server e il sospeso cancellato tornava indietro).
+    eliminati = set(_dati_in_memoria.get('__sospesi_eliminati__', [])) \
+              | set(dati.get('__sospesi_eliminati__', []))
+    srv = {s['id']: s for s in _dati_in_memoria['__sospesi__'] if isinstance(s, dict) and isinstance(s.get('id'), (str, int))}
+    brw = {s['id']: s for s in dati.get('__sospesi__', []) if isinstance(s, dict) and isinstance(s.get('id'), (str, int))}   # un id strano non deve bloccare il salvataggio
+    # Base = sospesi del server MENO quelli con tombstone: un cancellato non torna più.
+    merged = {sid: s for sid, s in srv.items() if sid not in eliminati}
+    for sid, entry in brw.items():
+        if sid in eliminati:
+            continue                    # tombstoned: non ripristinare mai
+        merged[sid] = entry             # aggiorna esistenti o aggiunge nuovi
+    dati['__sospesi__'] = list(merged.values())
+    # propaga la lista tombstone (unione completa)
+    dati['__sospesi_eliminati__'] = list(eliminati)
+
 @app.route('/api/prima-nota/salva', methods=['POST'])
 def prima_nota_salva():
     """Riceve i dati dal browser e li salva su disco.
@@ -177,47 +217,55 @@ def prima_nota_salva():
     dati = payload.get('dati', {})
     if not isinstance(dati, dict):
         return jsonify({'ok': False, 'errore': 'Payload non valido'}), 400
-    # Protezione dei dati: un salvataggio vuoto quando in memoria ci sono dei giorni non è mai
-    # voluto (scheda rotta, richiesta estranea), salvo il pulsante «Cancella anno» che lo dichiara.
-    giorni_prima = sum(1 for k in _dati_in_memoria if not k.startswith('__'))
-    giorni_dopo  = sum(1 for k in dati if not k.startswith('__'))
-    if giorni_dopo == 0 and giorni_prima > 0 and not payload.get('cancella_anno'):
-        return jsonify({'ok': False, 'errore': 'Salvataggio vuoto rifiutato: i dati restano'}), 400
-    # Se i giorni diminuiscono (cancellazione, anche voluta) prima una copia con data e ora, mai cancellata.
-    if giorni_dopo < giorni_prima and DATA_FILE.exists():
-        import shutil
-        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-        ts = datetime.datetime.now().strftime('%Y%m%d_%H%M%S_%f')
-        try:
-            shutil.copy2(DATA_FILE, BACKUP_DIR / f'prima_nota_prima-di-ridurre_{ts}.json')
-        except Exception as e:
-            print(f'  [salva] copia prima di ridurre non riuscita: {e}')
-    # Merge __sospesi__ con tombstone:
-    # - il server è autorità su quali ID esistono
-    # - il browser può aggiornare lo stato (rientro) di ID già noti al server
-    # - il browser può aggiungere ID nuovi (non ancora nel server e non eliminati)
-    # - ID in __sospesi_eliminati__ non vengono mai ripristinati (neanche da tab vecchi)
-    if '__sospesi__' in _dati_in_memoria:
-        # Tombstone: unisci quelle già note al server E quelle appena arrivate dal
-        # browser, così una cancellazione viene rispettata subito (prima si leggevano
-        # solo quelle del server e il sospeso cancellato tornava indietro).
-        eliminati = set(_dati_in_memoria.get('__sospesi_eliminati__', [])) \
-                  | set(dati.get('__sospesi_eliminati__', []))
-        srv = {s['id']: s for s in _dati_in_memoria['__sospesi__'] if isinstance(s, dict) and isinstance(s.get('id'), (str, int))}
-        brw = {s['id']: s for s in dati.get('__sospesi__', []) if isinstance(s, dict) and isinstance(s.get('id'), (str, int))}   # un id strano non deve bloccare il salvataggio
-        # Base = sospesi del server MENO quelli con tombstone: un cancellato non torna più.
-        merged = {sid: s for sid, s in srv.items() if sid not in eliminati}
-        for sid, entry in brw.items():
-            if sid in eliminati:
-                continue                    # tombstoned: non ripristinare mai
-            merged[sid] = entry             # aggiorna esistenti o aggiunge nuovi
-        dati['__sospesi__'] = list(merged.values())
-        # propaga la lista tombstone (unione completa)
-        dati['__sospesi_eliminati__'] = list(eliminati)
-    _dati_in_memoria = dati
-    _salva_su_disco()
-    giorni = sum(1 for k in _dati_in_memoria if not k.startswith('__'))
+    with _lock:
+        # Protezione dei dati: un salvataggio vuoto quando in memoria ci sono dei giorni non è mai
+        # voluto (scheda rotta, richiesta estranea), salvo il pulsante «Cancella anno» che lo dichiara.
+        giorni_prima = _conta_giorni(_dati_in_memoria)
+        giorni_dopo  = _conta_giorni(dati)
+        if giorni_dopo == 0 and giorni_prima > 0 and not payload.get('cancella_anno'):
+            return jsonify({'ok': False, 'errore': 'Salvataggio vuoto rifiutato: i dati restano'}), 400
+        if giorni_dopo < giorni_prima:
+            _copia_prima_di_ridurre('salva')
+        _unisci_sospesi(dati)
+        _dati_in_memoria = dati
+        _salva_su_disco()
+        giorni = _conta_giorni(_dati_in_memoria)
     return jsonify({'ok': True, 'giorni': giorni})
+
+@app.route('/api/prima-nota/salva-parziale', methods=['POST'])
+def prima_nota_salva_parziale():
+    """Salvataggio alla chiusura della pagina: arrivano SOLO le voci cambiate dall'ultimo
+    salvataggio riuscito (`dati` = {chiave: valore}) e le chiavi tolte (`elimina` = [chiave]).
+    Serve perché alla chiusura il browser può mandare al massimo ~64 KB (sendBeacon / keepalive):
+    i dati interi hanno già superato metà di quel tetto e a fine anno lo supererebbero."""
+    global _dati_in_memoria
+    if not request.is_json:
+        return jsonify({'ok': False, 'errore': 'Serve un salvataggio JSON'}), 415
+    payload = request.get_json(silent=True) or {}
+    dati = payload.get('dati', {})
+    elimina = payload.get('elimina', [])
+    if not isinstance(dati, dict) or not isinstance(elimina, list):
+        return jsonify({'ok': False, 'errore': 'Payload non valido'}), 400
+    elimina = [k for k in elimina if isinstance(k, str) and not k.startswith('__')]   # le chiavi speciali non si tolgono mai così
+    if not dati and not elimina:
+        return jsonify({'ok': True, 'giorni': _conta_giorni(_dati_in_memoria), 'invariato': True})
+    with _lock:
+        nuovo = dict(_dati_in_memoria)
+        for k in elimina:
+            nuovo.pop(k, None)
+        nuovo.update(dati)
+        giorni_prima = _conta_giorni(_dati_in_memoria)
+        giorni_dopo  = _conta_giorni(nuovo)
+        if giorni_dopo == 0 and giorni_prima > 0:
+            return jsonify({'ok': False, 'errore': 'Salvataggio vuoto rifiutato: i dati restano'}), 400
+        if giorni_dopo < giorni_prima:
+            _copia_prima_di_ridurre('salva-parziale')
+        if '__sospesi__' in dati or '__sospesi_eliminati__' in dati:
+            _unisci_sospesi(nuovo)
+        _dati_in_memoria = nuovo
+        _salva_su_disco()
+        giorni = _conta_giorni(_dati_in_memoria)
+    return jsonify({'ok': True, 'giorni': giorni, 'voci': len(dati), 'eliminate': len(elimina)})
 
 
 @app.route('/api/prima-nota/backup', methods=['POST'])

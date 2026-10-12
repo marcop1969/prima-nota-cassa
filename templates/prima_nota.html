@@ -656,16 +656,71 @@ let D = {};
 // Il server Flask salva sempre prima_nota_data.json nella cartella dell'app.
 // Ad ogni modifica e alla chiusura del browser i dati vengono inviati al server.
 
+// Fotografia dell'ultimo salvataggio riuscito: {chiave: JSON della voce}. Serve alla chiusura
+// per mandare SOLO le voci cambiate: il browser, mentre la pagina si chiude, accetta al massimo
+// ~64 KB (sendBeacon / fetch keepalive) e i dati interi hanno già superato metà di quel tetto.
+let _ultimoSalvato = null;
+function _fotografa(d) {
+  const f = {};
+  for (const k of Object.keys(d)) f[k] = JSON.stringify(d[k]);
+  return f;
+}
+let _ultimoAvvisoSalvataggio = 0;
+function _avvisaSalvataggioFallito(msg) {
+  const ora = Date.now();
+  if (ora - _ultimoAvvisoSalvataggio < 30000) return;   // un avviso ogni 30 s, non a raffica
+  _ultimoAvvisoSalvataggio = ora;
+  notif('⚠️ Salvataggio sul server NON riuscito: ' + msg, 8000);
+}
+
+// Salvataggio completo, con risposta: così la pagina sa se il server ha salvato davvero.
+// (Prima passava da sendBeacon anche qui: senza risposta, e con il tetto dei 64 KB tutti i
+// salvataggi sarebbero falliti in silenzio appena i dati fossero cresciuti abbastanza.)
 function salvaSuServer() {
   if (window.location.protocol === 'file:') return;
+  const foto = _fotografa(D);
   const payload = JSON.stringify({ dati: D, cancella_anno: !!window._cancellaAnnoRichiesta });
-  // sendBeacon è garantito anche su beforeunload
+  fetch('/api/prima-nota/salva', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: payload
+  }).then(async r => {
+    let j = null; try { j = await r.json(); } catch(e) {}
+    if (r.ok && j && j.ok) { _ultimoSalvato = foto; }
+    else _avvisaSalvataggioFallito((j && j.errore) || ('risposta ' + r.status));
+  }).catch(e => _avvisaSalvataggioFallito('server non raggiungibile'));
+}
+
+// Alla chiusura (o quando la scheda viene nascosta): solo le voci cambiate dall'ultimo
+// salvataggio riuscito, piccole abbastanza da passare sempre. Idempotente: se la pagina resta
+// viva, il prossimo salvataggio completo rimanda comunque tutto.
+let _ultimoParziale = { payload: null, quando: 0 };
+function salvaAllaChiusura() {
+  if (window.location.protocol === 'file:') return;
+  if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
+  try { localStorage.setItem('pnc2026', JSON.stringify(D)); } catch(e) {}
+  if (!_ultimoSalvato) { salvaSuServer(); return; }   // mai salvato in questa sessione: tenta il completo
+  const cambiati = {}, elimina = [];
+  let n = 0;
+  for (const k of Object.keys(D)) {
+    const j = JSON.stringify(D[k]);
+    if (_ultimoSalvato[k] !== j) { cambiati[k] = D[k]; n++; }
+  }
+  for (const k of Object.keys(_ultimoSalvato)) {
+    if (!(k in D) && !k.startsWith('__')) { elimina.push(k); n++; }
+  }
+  if (n === 0) return;
+  const payload = JSON.stringify({ dati: cambiati, elimina });
+  // scheda nascosta e poi chiusa: due eventi di fila con lo stesso contenuto, basta un invio
+  if (payload === _ultimoParziale.payload && Date.now() - _ultimoParziale.quando < 3000) return;
+  _ultimoParziale = { payload, quando: Date.now() };
+  let mandato = false;
   if (navigator.sendBeacon) {
-    navigator.sendBeacon('/api/prima-nota/salva',
-      new Blob([payload], { type: 'application/json' }));
-  } else {
-    fetch('/api/prima-nota/salva', {
-      method: 'POST',
+    try { mandato = navigator.sendBeacon('/api/prima-nota/salva-parziale', new Blob([payload], { type: 'application/json' })); } catch(e) {}
+  }
+  if (!mandato) {
+    fetch('/api/prima-nota/salva-parziale', {
+      method: 'POST', keepalive: true,
       headers: { 'Content-Type': 'application/json' },
       body: payload
     }).catch(() => {});
@@ -1140,6 +1195,7 @@ async function caricaDati() {
       const data = await resp.json();
       if (data.ok && Object.keys(data.dati).length > 0) {
         D = data.dati;
+        _ultimoSalvato = _fotografa(D);   // quello che arriva dal server è già salvato
         try { localStorage.setItem('pnc2026', JSON.stringify(D)); } catch(e) {}
         return;
       }
@@ -1261,8 +1317,10 @@ async function esportaHtmlStandalone() {
 
 // Auto-salva su server e localStorage ogni 60 sec
 setInterval(() => { salvaDati(); }, 60000);
-// Salva su server (sendBeacon) alla chiusura del browser/tab
-window.addEventListener('beforeunload', () => { salvaDati(); });
+// Alla chiusura della scheda o del browser, e quando la scheda viene nascosta: solo le voci cambiate
+window.addEventListener('pagehide', () => { salvaAllaChiusura(); });
+window.addEventListener('beforeunload', () => { salvaAllaChiusura(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') salvaAllaChiusura(); });
 
 function notif(msg, durataMs) {
   const el = document.createElement('div');
@@ -1467,11 +1525,11 @@ function parseFmt(s) {
 function numFocus(el){ const v=parseFmt(el.value); el.value=v>0?String(v):''; el.select(); }
 function numBlur(el) { const v=parseFmt(el.value); el.value=v>0?fmtNum(v):''; }
 
-// Salvataggio differito 3s (senza rebuild card)
+// Salvataggio differito 0,5 s (senza rebuild card): meno resta da salvare se si chiude subito
 let _saveTimer=null;
 function scheduleSave(){
   if(_saveTimer) clearTimeout(_saveTimer);
-  _saveTimer=setTimeout(()=>{_saveTimer=null;salvaDati();},3000);
+  _saveTimer=setTimeout(()=>{_saveTimer=null;salvaDati();},500);
 }
 
 // Aggiorna solo i totali calcolati nella card aperta (NON ricostruisce il DOM)
