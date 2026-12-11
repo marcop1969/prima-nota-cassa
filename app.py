@@ -785,6 +785,45 @@ def prima_nota_parse_numbers():
         return jsonify({'ok': False, 'errore': str(e)}), 500
 
 
+def _allinea_icona_pulsante():
+    """Il pulsante «Prima Nota» (lo crea crea-icona.sh in Applicazioni) tiene una COPIA
+    dell'icona: un aggiornamento del codice non la cambierebbe. All'avvio, se l'icona
+    del codice è diversa da quella del pulsante, la ricopio nel pulsante.
+    Tocca solo quel file: mai i dati, mai la Scrivania (l'alias segue il pulsante).
+    Qualunque errore si ignora: il server deve partire comunque."""
+    try:
+        nuova = CODE_DIR / 'icona.icns'
+        if not nuova.is_file():
+            return
+        dati = nuova.read_bytes()
+        if not dati:
+            return
+        for pulsante in (Path('/Applications/Prima Nota.app'),
+                         Path.home() / 'Applications' / 'Prima Nota.app'):
+            try:
+                dest = pulsante / 'Contents' / 'Resources' / 'icona.icns'
+                if not dest.parent.is_dir():
+                    continue
+                if dest.is_file() and dest.read_bytes() == dati:
+                    continue
+                provvisorio = dest.with_name('icona.icns.nuova')
+                provvisorio.write_bytes(dati)
+                os.replace(provvisorio, dest)
+                os.utime(pulsante, None)          # il Finder rilegge l'icona
+                lsr = ('/System/Library/Frameworks/CoreServices.framework/Frameworks/'
+                       'LaunchServices.framework/Support/lsregister')
+                if os.path.exists(lsr):
+                    subprocess.run([lsr, '-f', str(pulsante)], capture_output=True, timeout=10)
+                print(f'  Icona del pulsante aggiornata: {pulsante}')
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+_allinea_icona_pulsante()
+
+
 if __name__ == '__main__':
     print('=' * 50)
     print('  PRIMA NOTA DI CASSA 2026')
