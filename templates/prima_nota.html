@@ -1550,7 +1550,7 @@ function refreshCalcCard(iso){
   const eImp=$('pn-importo-calc'); if(eImp) eImp.textContent=fmt(c.lordo,true);
   const eCv=$('pn-cassa-val'); if(eCv) eCv.textContent=fmt(c.contGiorno);
   const eCs=$('pn-cassa-sub');
-  if(eCs) eCs.textContent='Lordo '+fmt(c.lordo,true)+(c.totPos>0?' − Carte '+fmt(c.totPos):'')+(c.totBon>0?' − Bon. '+fmt(c.totBon):'')+(c.totSos>0?' − Sos. '+fmt(c.totSos):'')+(c.totExt>0?' − Altro '+fmt(c.totExt):'')+(c.totAnticip>0?' − Anticipi '+fmt(c.totAnticip):'')+(c.totChiusAnticip>0?' + Chiusura '+fmt(c.totChiusAnticip):'');
+  if(eCs) eCs.textContent='Lordo '+fmt(c.lordo,true)+(c.totPos>0?' − Carte '+fmt(c.totPos):'')+(c.totBon>0?' − Bon. '+fmt(c.totBon):'')+(c.totSos>0?' − Sos. '+fmt(c.totSos):'')+(c.totExt>0?' − Altro '+fmt(c.totExt):'')+(c.totAnticip>0?' − Chiusura anticipo '+fmt(c.totAnticip):'')+(c.totChiusAnticip>0?' + Anticipo ricevuto '+fmt(c.totChiusAnticip):'');
   const subFin=(rip!==0?'Riporto '+fmt(rip)+' + ':'')+
     'Cont. giorno '+fmt(c.contGiorno,true)+(c.totPagCont>0?' − Pag. '+fmt(c.totPagCont):'')+(c.totVers>0?' − Vers. '+fmt(c.totVers):'');
   const wrap=$('pn-fin-wrap');
@@ -2020,7 +2020,7 @@ function renderDettaglio() {
         <div>
           <div class="totale-cassa-label">Contanti del giorno</div>
           <div id="pn-cassa-sub" style="font-size:9px;color:#64748b;margin-top:2px;">
-            Lordo ${fmt(c.lordo,true)}${c.totPos>0?' − Carte '+fmt(c.totPos):''}${c.totBon>0?' − Bon. '+fmt(c.totBon):''}${c.totSos>0?' − Sos. '+fmt(c.totSos):''}${c.totExt>0?' − Altro '+fmt(c.totExt):''}${c.totAnticip>0?' − Anticipi '+fmt(c.totAnticip):''}${c.totChiusAnticip>0?' + Chiusura '+fmt(c.totChiusAnticip):''}
+            Lordo ${fmt(c.lordo,true)}${c.totPos>0?' − Carte '+fmt(c.totPos):''}${c.totBon>0?' − Bon. '+fmt(c.totBon):''}${c.totSos>0?' − Sos. '+fmt(c.totSos):''}${c.totExt>0?' − Altro '+fmt(c.totExt):''}${c.totAnticip>0?' − Chiusura anticipo '+fmt(c.totAnticip):''}${c.totChiusAnticip>0?' + Anticipo ricevuto '+fmt(c.totChiusAnticip):''}
           </div>
         </div>
         <div id="pn-cassa-val" class="totale-cassa-val">${fmt(c.contGiorno)}</div>
